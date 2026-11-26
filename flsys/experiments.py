@@ -5,6 +5,7 @@ E5 FedProx + DP (grid sigma) | E6 = E5(sigma terpilih) + Blockchain (EVM) + SHAP
 
 Aturan metodologis yang ditegakkan kode:
  - mu FedProx dipilih pada DATA VALIDASI, bukan data uji.
+ - clip norm C pada E5 dipilih pada DATA VALIDASI untuk tiap sigma (epsilon tidak bergantung pada C).
  - metrik dilaporkan sebagai mean +- SD atas beberapa seed.
  - hasil dari data SINTETIS diberi awalan SYNTHETIC_ dan peringatan; TIDAK boleh masuk naskah.
  - E6 memverifikasi bahwa blockchain tidak mengubah bobot model (identik dengan E5).
@@ -31,6 +32,29 @@ METRICS = ("accuracy", "precision", "recall", "f1", "auc")
 
 def _clients(sp, parts):
     return [(sp.X_train[p], sp.y_train[p]) for p in parts]
+
+
+def _shap_report(params, sp, n_samples: int) -> dict:
+    n_s = min(n_samples, len(sp.y_test))
+    base_x = baseline_from(sp.X_val)
+    t0 = time.perf_counter()
+    phis, eff = [], []
+    for i in range(n_s):
+        x = sp.X_test[i]
+        phi = exact_shap(params, x, base_x)
+        phis.append(phi)
+        eff.append(
+            abs(
+                phi.sum()
+                - (M.predict_proba(params, x[None])[0] - M.predict_proba(params, base_x[None])[0])
+            )
+        )
+    return {
+        "samples": n_s,
+        "ms_per_sample": 1000 * (time.perf_counter() - t0) / max(n_s, 1),
+        "max_efficiency_error": float(max(eff)),
+        "mean_abs_phi": dict(zip(D.RAW_FEATURES, np.abs(np.stack(phis)).mean(0).round(5).tolist())),
+    }
 
 
 def run_seed(seed: int, X, y, a) -> dict:
@@ -69,30 +93,42 @@ def run_seed(seed: int, X, y, a) -> dict:
     res["E4_mu"] = best_mu
     res["E4_mu_val_auc"] = mu_log
 
-    # E5: grid sigma
+    # E5: grid sigma x clip; C dipilih di VALIDASI untuk tiap sigma
     res["E5"] = {}
     e5_out = {}
     for sg in a.sigma_grid:
-        o = run_federated(
-            FLConfig(
-                algo="fedprox",
-                prox_mu=best_mu,
-                use_dp=True,
-                clip_norm=a.clip,
-                noise_multiplier=sg,
-                **base,
-            ),
-            cd_non,
-            *ev,
-        )
-        res["E5"][str(sg)] = {**o["final_test"], "epsilon_rdp": o["epsilon_rdp"], "delta": 1e-5}
-        e5_out[sg] = o
+        best_c, best_v, best_o, c_log = None, -1.0, None, {}
+        for c in a.clip_grid:
+            o = run_federated(
+                FLConfig(
+                    algo="fedprox",
+                    prox_mu=best_mu,
+                    use_dp=True,
+                    clip_norm=c,
+                    noise_multiplier=sg,
+                    **base,
+                ),
+                cd_non,
+                *ev,
+            )
+            c_log[str(c)] = o["final_val"]["auc"]
+            if o["final_val"]["auc"] > best_v:
+                best_c, best_v, best_o = c, o["final_val"]["auc"], o
+        res["E5"][str(sg)] = {
+            **best_o["final_test"],
+            "epsilon_rdp": best_o["epsilon_rdp"],
+            "delta": 1e-5,
+            "clip_chosen": best_c,
+            "clip_val_auc": c_log,
+        }
+        e5_out[sg] = best_o
 
     # E6: konfigurasi E5(sigma_e6) + ledger EVM + SHAP
     sg6 = a.e6_sigma
     ledger = EvmLedger(a.rpc_url)
+    c6 = res["E5"][str(sg6)]["clip_chosen"]
     cfg6 = FLConfig(
-        algo="fedprox", prox_mu=best_mu, use_dp=True, clip_norm=a.clip, noise_multiplier=sg6, **base
+        algo="fedprox", prox_mu=best_mu, use_dp=True, clip_norm=c6, noise_multiplier=sg6, **base
     )
     o6 = run_federated(cfg6, cd_non, *ev, ledger=ledger)
     h = o6["history"]
@@ -100,6 +136,7 @@ def run_seed(seed: int, X, y, a) -> dict:
         **o6["final_test"],
         "epsilon_rdp": o6["epsilon_rdp"],
         "ledger": ledger.kind,
+        "clip_chosen": c6,
         "same_model_as_without_ledger": (
             bool(np.array_equal(o6["params"], e5_out[sg6]["params"])) if sg6 in e5_out else None
         ),
@@ -115,30 +152,9 @@ def run_seed(seed: int, X, y, a) -> dict:
             "t_train_s_per_round": float(np.mean([r["t_train_s"] for r in h])),
         },
     }
-    # SHAP eksak pada sampel uji
-    n_s = min(a.shap_samples, len(sp.y_test))
-    base_x = baseline_from(sp.X_val)
-    t0 = time.perf_counter()
-    phis, eff = [], []
-    for i in range(n_s):
-        x = sp.X_test[i]
-        phi = exact_shap(o6["params"], x, base_x)
-        phis.append(phi)
-        eff.append(
-            abs(
-                phi.sum()
-                - (
-                    M.predict_proba(o6["params"], x[None])[0]
-                    - M.predict_proba(o6["params"], base_x[None])[0]
-                )
-            )
-        )
-    res["E6"]["shap"] = {
-        "samples": n_s,
-        "ms_per_sample": 1000 * (time.perf_counter() - t0) / max(n_s, 1),
-        "max_efficiency_error": float(max(eff)),
-        "mean_abs_phi": dict(zip(D.RAW_FEATURES, np.abs(np.stack(phis)).mean(0).round(5).tolist())),
-    }
+    # SHAP eksak pada sampel uji: model E6 (DP) dan model E4 (tanpa DP) sebagai pembanding
+    res["E6"]["shap"] = _shap_report(o6["params"], sp, a.shap_samples)
+    res["E4_shap"] = _shap_report(best["params"], sp, a.shap_samples)
     # tamper demo pada ronde terakhir: hash model akhir harus cocok dgn ledger
     res["E6"]["final_global_hash_verified"] = bool(
         ledger.verify_global(a.rounds, hash_params(o6["params"]))
@@ -161,8 +177,10 @@ def summarize(runs: list[dict], a) -> dict:
         k = str(sg)
         S["E5"][k] = {m: _ms([r["E5"][k][m] for r in runs]) for m in METRICS}
         S["E5"][k]["epsilon_rdp"] = runs[0]["E5"][k]["epsilon_rdp"]
+        S["E5"][k]["clip_chosen_per_seed"] = [r["E5"][k]["clip_chosen"] for r in runs]
     S["E6"] = {m: _ms([r["E6"][m] for r in runs]) for m in METRICS}
     S["E6"]["epsilon_rdp"] = runs[0]["E6"]["epsilon_rdp"]
+    S["E6"]["clip_chosen_per_seed"] = [r["E6"]["clip_chosen"] for r in runs]
     S["E6"]["ledger"] = runs[0]["E6"]["ledger"]
     S["E6"]["same_model_as_without_ledger_all_seeds"] = all(
         bool(r["E6"]["same_model_as_without_ledger"]) for r in runs
@@ -175,6 +193,9 @@ def summarize(runs: list[dict], a) -> dict:
     S["E6"]["mean_abs_phi"] = {
         f: float(np.mean([r["E6"]["shap"]["mean_abs_phi"][f] for r in runs]))
         for f in D.RAW_FEATURES
+    }
+    S["E4"]["mean_abs_phi"] = {
+        f: float(np.mean([r["E4_shap"]["mean_abs_phi"][f] for r in runs])) for f in D.RAW_FEATURES
     }
     return S
 
@@ -198,12 +219,12 @@ def markdown_table(S: dict, a, source: str) -> str:
         rows.append(f"| {e} {name} | " + " | ".join(fm(S[e][m]) for m in METRICS) + " |")
     for sg, v in S["E5"].items():
         rows.append(
-            f"| E5 FedProx+DP (σ={sg}, ε≈{v['epsilon_rdp']:.1f}) | "
+            f"| E5 FedProx+DP (σ={sg}, ε≈{v['epsilon_rdp']:.1f}, C={v['clip_chosen_per_seed']}) | "
             + " | ".join(fm(v[m]) for m in METRICS)
             + " |"
         )
     rows.append(
-        f"| E6 Terintegrasi (σ={a.e6_sigma}) | "
+        f"| E6 Terintegrasi (σ={a.e6_sigma}, C={S['E6']['clip_chosen_per_seed']}) | "
         + " | ".join(fm(S["E6"][m]) for m in METRICS)
         + " |"
     )
@@ -231,13 +252,24 @@ def main(argv=None):
     )
     p.add_argument("--mu-grid", type=float, nargs="+", default=[0.01, 0.1, 1.0])
     p.add_argument("--sigma-grid", type=float, nargs="+", default=[0.5, 1.0, 2.0])
-    p.add_argument("--clip", type=float, default=1.0)
+    p.add_argument(
+        "--clip-grid",
+        type=float,
+        nargs="+",
+        default=[0.1, 0.25, 0.5, 1.0],
+        help="Kandidat clip norm C untuk E5; dipilih di validasi per sigma",
+    )
+    p.add_argument(
+        "--clip", type=float, default=None, help="Tetapkan satu nilai C (menimpa --clip-grid)"
+    )
     p.add_argument("--e6-sigma", type=float, default=1.0)
     p.add_argument("--shap-samples", type=int, default=50)
     p.add_argument("--rpc-url", default=None, help="RPC Hardhat/Besu; kosong = EVM in-process")
     p.add_argument("--n-synth", type=int, default=20000)
     p.add_argument("--out", default="results")
     a = p.parse_args(argv)
+    if a.clip is not None:
+        a.clip_grid = [a.clip]
     if a.e6_sigma not in a.sigma_grid:
         p.error("--e6-sigma harus ada di --sigma-grid")
 

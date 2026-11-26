@@ -1,0 +1,26 @@
+[
+ {
+  "seed": 0,
+  "n_test": 15000,
+  "n_dup_in_train": 784,
+  "auc_all": 0.9660509589628201,
+  "auc_nodup": 0.9661542179935498,
+  "pos_dup": 6
+ },
+ {
+  "seed": 1,
+  "n_test": 15000,
+  "n_dup_in_train": 821,
+  "auc_all": 0.9590297082038645,
+  "auc_nodup": 0.9594663716800085,
+  "pos_dup": 9
+ },
+ {
+  "seed": 2,
+  "n_test": 15000,
+  "n_dup_in_train": 830,
+  "auc_all": 0.9610221507910996,
+  "auc_nodup": 0.9617651114473581,
+  "pos_dup": 20
+ }
+]

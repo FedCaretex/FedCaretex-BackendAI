@@ -1,6 +1,22 @@
 {
-  "name": "audit-trail-chain",
+  "name": "fedcaretex-optimism-chain",
+  "version": "1.0.0",
   "private": true,
-  "scripts": { "compile": "node compile.js" },
-  "dependencies": { "solc": "0.8.24" }
+  "description": "TypeScript & Optimism L2 AuditTrail Smart Contract Pipeline for FedCaretex",
+  "scripts": {
+    "compile": "node compile.js",
+    "compile:ts": "ts-node compile.ts",
+    "deploy:local": "ts-node deploy-optimism.ts --network local",
+    "deploy:optimism-sepolia": "ts-node deploy-optimism.ts --network optimism-sepolia",
+    "deploy:optimism": "ts-node deploy-optimism.ts --network optimism-mainnet",
+    "benchmark": "ts-node benchmark-optimism.ts"
+  },
+  "dependencies": {
+    "solc": "0.8.24"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.4.0"
+  }
 }

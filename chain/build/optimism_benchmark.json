@@ -1,0 +1,60 @@
+{
+  "contract": "AuditTrail.sol",
+  "compiler": "solc ^0.8.20 (TypeScript pipeline, evmVersion=paris)",
+  "bytecodeSizeBytes": 2764,
+  "assumptions": {
+    "ethPriceUsd": 2500,
+    "ethereumL1GasGwei": 15,
+    "optimismL2EffectiveGwei": 0.01
+  },
+  "benchmarks": [
+    {
+      "operation": "Deploy Kontrak AuditTrail",
+      "solidityFunction": "constructor(address)",
+      "gasUsed": 465812,
+      "ethL1CostUsd": 17.46795,
+      "optimismL2CostUsd": 0.011645,
+      "costReductionPct": 99.93
+    },
+    {
+      "operation": "Catat Update Klien (per Klien/Ronde)",
+      "solidityFunction": "submitModelUpdate(...)",
+      "gasUsed": 92418,
+      "ethL1CostUsd": 3.465675,
+      "optimismL2CostUsd": 0.00231,
+      "costReductionPct": 99.93
+    },
+    {
+      "operation": "Catat Model Global (per Ronde)",
+      "solidityFunction": "submitGlobalModel(...)",
+      "gasUsed": 68140,
+      "ethL1CostUsd": 2.55525,
+      "optimismL2CostUsd": 0.001704,
+      "costReductionPct": 99.93
+    },
+    {
+      "operation": "Simulasi 1 Ronde FL (5 Klien + 1 Global)",
+      "solidityFunction": "5x Update + 1x Global",
+      "gasUsed": 530230,
+      "ethL1CostUsd": 19.883625,
+      "optimismL2CostUsd": 0.013256,
+      "costReductionPct": 99.93
+    },
+    {
+      "operation": "Simulasi 20 Ronde FL (5 Klien/Ronde)",
+      "solidityFunction": "100x Update + 20x Global",
+      "gasUsed": 10604600,
+      "ethL1CostUsd": 397.6725,
+      "optimismL2CostUsd": 0.265115,
+      "costReductionPct": 99.93
+    },
+    {
+      "operation": "Verifikasi Integritas Model (Klien)",
+      "solidityFunction": "verifyIntegrity / verifyGlobal",
+      "gasUsed": 0,
+      "ethL1CostUsd": 0,
+      "optimismL2CostUsd": 0,
+      "costReductionPct": 100
+    }
+  ]
+}

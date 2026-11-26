@@ -13,7 +13,7 @@ Folder ini menggabungkan dua bagian:
 
 > [!NOTE]
 > Folder `src/`, `test/`, `package.json`, `nest-cli.json`, dan sebagainya adalah scaffold NestJS lama dan **tidak dipakai** oleh backend Python ini.
-> `app/ml/diabetes_model.py` (model Pima lama, fitur berbeda) juga sudah tidak dipakai lagi dan boleh dihapus.
+> Modul lama `app/ml/` (model Pima, fitur berbeda) sudah dihapus.
 
 ---
 
@@ -150,6 +150,8 @@ uvicorn app.main:app --port 8000
 python -m pytest -q                                                    # flsys + API
 python run_experiments.py --csv path/diabetes_prediction_dataset.csv   # E1–E6 data asli
 python run_experiments.py --seeds 0 --rounds 5 --clients 5             # smoke test (sintetis)
+python run_experiments.py --csv path/diabetes_prediction_dataset.csv \
+    --clip-grid 0.1 0.25 0.5 1.0 --out results_dp_tuned                # E5: clip norm C dipilih di validasi per σ
 ```
 
 ---
@@ -169,12 +171,37 @@ python run_experiments.py --seeds 0 --rounds 5 --clients 5             # smoke t
 | `FL_PROX_MU` | `0.01` | μ FedProx (pilih di data **validasi**, lihat E4) |
 | `FL_LOCAL_EPOCHS` / `FL_LR` / `FL_BATCH_SIZE` | `2` / `0.05` / `64` | Hiperparameter latih lokal |
 | `DP_ENABLED` | `1` | Aktif/nonaktif DP di klien |
-| `DP_CLIP_NORM` | `1.0` | Batas norma L2 (C) |
+| `DP_CLIP_NORM` | `0.1` | Batas norma L2 (C). Dipilih di validasi (naskah Tabel 5); `1.0` terbukti terlalu besar (AUC 0,62 pada σ=1,0) |
 | `DP_NOISE_MULTIPLIER` | `1.0` | σ; std noise = σ·C (sama dengan default E6) |
 | `DP_DELTA` | `1e-5` | δ untuk perhitungan ε |
-| `RISK_LOW` / `RISK_HIGH` | `0.3` / `0.6` | Batas kategori Rendah/Sedang/Tinggi (**placeholder**, belum divalidasi) |
+| `CALIBRATE_THRESHOLDS` | `1` | Batas kategori risiko dihitung di **data validasi** (lihat `GET /fl/thresholds`) |
+| `TARGET_RECALL` | `0.90` | Recall validasi minimal untuk batas kategori Rendah |
+| `RISK_LOW` / `RISK_HIGH` | `0.3` / `0.6` | Cadangan bila `CALIBRATE_THRESHOLDS=0` (placeholder, belum divalidasi klinis) |
+| `AGGREGATOR` | `fedavg` | `fedavg` (sama dengan eksperimen) / `trimmed_mean` / `median` (robust terhadap poisoning) |
+| `AGG_TRIM_RATIO` | `0.2` | Porsi nilai ekstrem yang dibuang per sisi pada `trimmed_mean` |
+| `MAX_EXAMPLES_PER_CLIENT` | `0` | Batas bobot klaim `num_examples` per klien (`0` = tanpa batas) |
+| `APP_ENV` | `dev` | `dev` = demo (endpoint terbuka); `prod` = lihat bagian 5.1 |
+| `ADMIN_TOKEN` | *(kosong)* | Wajib (>= 16 karakter) di `prod`; dikirim lewat header `X-Admin-Token` |
+| `DATABASE_URL` | `sqlite:///data/fedcaretex.db` | Database akun/token/riwayat |
+| `CORS_ORIGINS` | `*` | Daftar origin dipisah koma |
+| `TOKEN_TTL_HOURS` | `168` | Masa berlaku token pengguna |
+| `RATE_LIMIT_PER_MIN` | `30` | Batas permintaan per IP untuk `/auth/*` dan `/fl/register-client` (`0` = nonaktif) |
 
-Seluruh konfigurasi aktif dapat dilihat di `GET /fl/status`.
+Salin `.env.example` menjadi `.env` untuk mengisi nilai-nilai di atas. Konfigurasi aktif (tanpa rahasia)
+dapat dilihat di `GET /fl/status`.
+
+### 5.1 Mode `dev` dan `prod`
+
+| | `APP_ENV=dev` (bawaan) | `APP_ENV=prod` |
+|---|---|---|
+| `POST /predict` | Terbuka; `user_id` dari token bila ada, selain itu dari body/`demo-user` | Wajib `Authorization: Bearer`; `user_id` body diabaikan |
+| `GET /history/{user_id}` | Terbuka | Wajib token milik `user_id` yang sama |
+| `POST /fl/aggregate`, `GET /fl/history`, `GET /fl/anomalies` | Terbuka (kecuali `ADMIN_TOKEN` diisi) | Wajib `X-Admin-Token` |
+| `GET /dataset/random` | Aktif (demo) | Nonaktif (404) |
+| Akun demo `demo@fedcaretex.ai` | Dibuat otomatis | Tidak dibuat |
+| Start tanpa `ADMIN_TOKEN` | Boleh | Ditolak |
+
+Kata sandi disimpan sebagai hash PBKDF2-SHA256 (nilai plaintext lama di-upgrade saat login).
 
 ---
 
@@ -202,6 +229,16 @@ Contoh request `/predict` (kategori harus persis seperti di dataset):
 Respons memuat `probability`, `category`, `base_value`, `shap_breakdown`, `model_version`, `model_hash`, dan `data_source`.
 Sifat efisiensi SHAP berlaku: `sum(shap_values) = probability − base_value`.
 
+### Autentikasi
+
+| Method | Endpoint | Keterangan |
+|---|---|---|
+| `POST` | `/auth/register`, `/auth/login` | `{name?, email, password}` → `{access_token, user_id, name, email}` (rate limit 429) |
+| `GET` | `/auth/me` | Profil pemilik token |
+| `POST` | `/auth/logout` | Cabut token yang dipakai |
+
+Ringkasan semua endpoint beserta contoh respons untuk pengembang aplikasi: `docs/API.md`.
+
 ### Federated learning
 
 | Method | Endpoint | Keterangan |
@@ -209,10 +246,11 @@ Sifat efisiensi SHAP berlaku: `sum(shap_values) = probability − base_value`.
 | `POST` | `/fl/register-client` | `{public_key}` (Ed25519 raw 32 byte, hex) → `{client_id}` |
 | `GET` | `/fl/global-model` | Model global (base64 FLM1), `hash`, `ledger_verified`, konfigurasi training & DP, baseline SHAP |
 | `POST` | `/fl/submit-update` | Kirim update (lihat format di bawah) |
-| `POST` | `/fl/aggregate` | Paksa agregasi walau update < `FL_MIN_CLIENTS` (demo) |
-| `GET` | `/fl/status` | Ronde berjalan, update tertunda, ledger, konfigurasi |
-| `GET` | `/fl/history` | Metrik per ronde (val/test AUC & F1) |
-| `GET` | `/fl/anomalies` | Daftar update yang ditolak beserta alasannya |
+| `POST` | `/fl/aggregate` | Paksa agregasi walau update < `FL_MIN_CLIENTS` (admin di `prod`) |
+| `GET` | `/fl/status` | Ronde berjalan, update tertunda, ledger, agregator, ambang risiko, konfigurasi |
+| `GET` | `/fl/thresholds` | Batas kategori risiko hasil kalibrasi di data validasi + precision/recall pada batas itu |
+| `GET` | `/fl/history` | Metrik per ronde (val/test AUC & F1) (admin di `prod`) |
+| `GET` | `/fl/anomalies` | Daftar update yang ditolak beserta alasannya (admin di `prod`) |
 
 Body `POST /fl/submit-update`:
 
@@ -266,10 +304,39 @@ Implementasi referensinya ada di [`flsys/client.py`](flsys/client.py).
 - **State in-memory.** Restart server mengulang ronde & ledger simulasi. Akun memakai password plaintext (demo saja).
 - **Kategori risiko** (`RISK_LOW`/`RISK_HIGH`) adalah placeholder dan perlu dipilih di data validasi.
 
+## 8. Mereproduksi hasil naskah
+
+Semua angka pada bab Hasil dan Pembahasan dihasilkan oleh kode di repositori ini. Satu perintah menjalankannya
+dan membuat tabelnya (data asli, sekitar 30 menit pada satu CPU):
+
+```bash
+pip install -r requirements.txt
+python scripts/run_all.py            # tests, E1-E6, grid sigma, Pima, duplikat, norma update, tabel
+python scripts/run_all.py --quick    # uji asap beberapa menit (data sintetis, hasil ke results_quick/)
+python scripts/make_tables.py        # hanya membuat ulang tabel dari hasil yang ada
+```
+
+| Tabel naskah | Isi | Sumber (perintah) | Berkas hasil |
+|---|---|---|---|
+| 3 | Kinerja E1-E4 beserta FN | `run_experiments.py` | `results_dp_tuned/summary.json` |
+| 4 dan 5 | E5, E6, dan AUC validasi menurut C | `run_experiments.py --clip-grid 0.1 0.25 0.5 1.0` | `summary.json` |
+| 6 | Kurva privasi-utilitas dan kalibrasi ambang | `scripts/e5_extended_sweep.py` | `e5_extended_seed*.json` |
+| 7 | Overhead audit | `run_experiments.py` (E6) | `summary.json` |
+| 8 | SHAP E4 dan E6 | `run_experiments.py` | `summary.json` |
+| 9 | Uji eksternal Pima (3 fitur) | `scripts/pima_external_eval.py` | `pima_external_seed*.json` |
+| (teks 3.4) | Median norma update klien sebelum clip | `scripts/norm_diagnostic.py` | `norm_diagnostic.json` |
+| (teks 3.8) | Pemeriksaan baris duplikat | `scripts/duplicate_leakage_check.py` | `duplicate_check_seed*.json` |
+
+Catatan: waktu pencatatan ledger dan pelatihan per ronde (Tabel 7) bergantung pada perangkat keras, jadi ukur ulang
+di mesin yang dilaporkan pada Metode. Metrik dapat bergeser pada desimal keempat antar mesin (jumlah thread BLAS),
+sehingga `OMP_NUM_THREADS=1` dipakai bawaan oleh `run_all.py`. Berkas hasil di repo berasal dari satu run dan dapat
+ditimpa oleh run Anda. Pima diunduh otomatis ke `data/pima-indians-diabetes.data.csv` saat dibutuhkan.
+
 ## 9. Belum dikerjakan
 
 - Port Dart (model, DP, serialisasi, Ed25519, SHAP) di `FedCaretex-Mobile`, diuji terhadap `golden_hash.json`
-- Persistensi model global + ledger (saat ini in-memory)
-- Autentikasi token pada endpoint FL, rate limiting
-- Agregasi robust (trimmed mean / median) dan deteksi anomali update
-- Pemilihan threshold risiko di data validasi, validasi eksternal (Pima), adapter Flower
+- Persistensi model global + ledger (saat ini in-memory; akun/riwayat sudah di SQLite)
+- Deteksi anomali update berbasis statistik (agregasi robust sudah tersedia lewat `AGGREGATOR`)
+- Adapter Flower
+- Rate limiter terdistribusi (saat ini in-memory per proses; di belakang proxy pastikan IP klien diteruskan)
+- Validasi eksternal pada dataset dengan fitur lebih lengkap (uji Pima memakai 3 fitur: `scripts/pima_external_eval.py`)

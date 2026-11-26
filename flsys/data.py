@@ -1,8 +1,16 @@
-"""Data, prapemrosesan, dan partisi klien.
+"""
+===================================================================================
+MODUL DATA, PRAPEMROSESAN KLINIS, DAN PARTISI KLIEN FEDERASI (flsys/data.py)
+===================================================================================
+Modul ini bertugas menangani pemrosesan data medis pasien dari format mentah (CSV/JSON)
+menjadi matriks numerik yang siap dilatih oleh neural network (MLP).
 
-Prinsip: normalisasi Min-Max memakai BATAS KLINIS TETAP (konstanta bersama),
-bukan min/max dari data gabungan, supaya tidak ada statistik data klien yang
-bocor ke server. Konstanta yang sama harus dipakai di aplikasi mobile.
+PRINSIP PRIVASI:
+Normalisasi Min-Max menggunakan BATAS KLINIS TETAP (Clinical Constants), BUKAN
+statistik min/max dari dataset gabungan. Hal ini krusial dalam Federated Learning
+agar tidak ada kebocoran statistik populasi (*data leakage*) dari klien ke server.
+Konstanta batas klinis yang sama wajib dipakai secara konsisten pada aplikasi mobile.
+===================================================================================
 """
 
 from __future__ import annotations
@@ -12,41 +20,53 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-# 8 fitur asli (urutan tetap; dipakai juga oleh SHAP dan aplikasi)
+# 8 Fitur Klinis Asli dari Diabetes Prediction Dataset (urutan harus tetap sama)
+# Dipakai juga secara konsisten oleh modul SHAP dan aplikasi mobile Flutter
 RAW_FEATURES = [
-    "gender",
-    "age",
-    "hypertension",
-    "heart_disease",
-    "smoking_history",
-    "bmi",
-    "HbA1c_level",
-    "blood_glucose_level",
+    "gender",              # Jenis kelamin: Female, Male, Other
+    "age",                 # Usia pasien (tahun)
+    "hypertension",        # Riwayat hipertensi (0: Tidak, 1: Ya)
+    "heart_disease",       # Riwayat penyakit jantung (0: Tidak, 1: Ya)
+    "smoking_history",     # Riwayat merokok (6 kategori)
+    "bmi",                 # Indeks Massa Tubuh (kg/m^2)
+    "HbA1c_level",         # Kadar Hemoglobin terglikasi (%)
+    "blood_glucose_level", # Kadar glukosa darah sewaktu (mg/dL)
 ]
+
+# Kategori untuk fitur teks gender
 GENDER_CATS = ["Female", "Male", "Other"]
+
+# Kategori untuk fitur riwayat merokok
 SMOKING_CATS = ["No Info", "never", "former", "current", "not current", "ever"]
 
-# Batas klinis tetap untuk Min-Max. VERIFIKASI terhadap CSV asli (min/max tiap
-# kolom) lalu sesuaikan jika perlu; nilai di luar batas di-clip.
+# Batas normalisasi klinis tetap untuk Min-Max:
+# Nilai di luar rentang ini akan dipotong (clipping) agar model tahan terhadap data pencilan (outliers).
+# Rumus Min-Max Normalization: x_norm = (x - lo) / (hi - lo)
 FEATURE_BOUNDS = {
-    "age": (0.0, 100.0),
-    "bmi": (10.0, 100.0),
-    "HbA1c_level": (3.5, 9.0),
-    "blood_glucose_level": (80.0, 300.0),
+    "age": (0.0, 100.0),            # Usia minimum 0 tahun, maksimum 100 tahun
+    "bmi": (10.0, 100.0),           # BMI minimum 10, maksimum 100 kg/m^2
+    "HbA1c_level": (3.5, 9.0),      # HbA1c minimum 3.5%, maksimum 9.0%
+    "blood_glucose_level": (80.0, 300.0), # Glukosa minimum 80 mg/dL, maksimum 300 mg/dL
 }
+
+# Kelompok fitur numerik kontinu
 NUMERIC = ["age", "bmi", "HbA1c_level", "blood_glucose_level"]
+
+# Kelompok fitur biner
 BINARY = ["hypertension", "heart_disease"]
 
-# Kolom encoded: 4 numerik + 2 biner + 3 gender + 6 smoking = 15
+# Daftar seluruh kolom setelah One-Hot Encoding:
+# 4 Numerik + 2 Biner + 3 Gender + 6 Smoking = Total 15 Kolom
 ENCODED_COLUMNS = (
     NUMERIC
     + BINARY
     + [f"gender={c}" for c in GENDER_CATS]
     + [f"smoking_history={c}" for c in SMOKING_CATS]
 )
-N_FEATURES = len(ENCODED_COLUMNS)  # 15
+N_FEATURES = len(ENCODED_COLUMNS)  # Nilai pasti: 15 fitur
 
-# Pemetaan fitur asli -> indeks kolom encoded (untuk SHAP berkelompok)
+# Pemetaan fitur asli (8 fitur) ke indeks kolom encoded (15 kolom).
+# Ini sangat penting untuk kalkulasi SHAP agar variabel one-hot dievaluasi bersamaan sebagai 1 kesatuan.
 FEATURE_GROUPS: dict[str, list[int]] = {}
 for _f in RAW_FEATURES:
     FEATURE_GROUPS[_f] = [
@@ -55,29 +75,47 @@ for _f in RAW_FEATURES:
 
 
 def preprocess(df: pd.DataFrame) -> np.ndarray:
-    """DataFrame (8 fitur asli) -> matriks float32 (n, 15)."""
+    """
+    Mengubah DataFrame (berisi 8 fitur asli) menjadi matriks numerik float32 berukuran (N, 15).
+    
+    Langkah:
+    1. Fitur numerik di-clip ke batas klinis, lalu diskalakan ke rentang [0.0, 1.0].
+    2. Fitur biner dikonversi ke float32 (0.0 atau 1.0).
+    3. Fitur kategorik diubah menjadi One-Hot binary indicator.
+    """
     n = len(df)
     X = np.zeros((n, N_FEATURES), dtype=np.float32)
+    
+    # 1. Normalisasi Min-Max untuk 4 fitur numerik
     for f in NUMERIC:
         lo, hi = FEATURE_BOUNDS[f]
+        # Potong nilai jika di bawah batas bawah atau di atas batas atas klinis
         v = np.clip(df[f].to_numpy(dtype=np.float64), lo, hi)
+        # Skalakan ke [0, 1]
         X[:, ENCODED_COLUMNS.index(f)] = (v - lo) / (hi - lo)
+        
+    # 2. Fitur biner langsung dimasukkan
     for f in BINARY:
         X[:, ENCODED_COLUMNS.index(f)] = df[f].to_numpy(dtype=np.float32)
+        
+    # 3. One-hot encoding untuk kategori gender (3 kolom)
     for c in GENDER_CATS:
         X[:, ENCODED_COLUMNS.index(f"gender={c}")] = (df["gender"] == c).to_numpy()
+        
+    # 4. One-hot encoding untuk riwayat merokok (6 kolom)
     for c in SMOKING_CATS:
         X[:, ENCODED_COLUMNS.index(f"smoking_history={c}")] = (
             df["smoking_history"] == c
         ).to_numpy()
+        
     return X
 
 
 def make_synthetic_diabetes(n: int = 20000, seed: int = 0) -> pd.DataFrame:
-    """Data SINTETIS berskema sama dengan Diabetes Prediction Dataset.
-
-    HANYA untuk uji pipeline (smoke test). Hasil di atas data ini TIDAK boleh
-    masuk naskah. Prevalensi positif dibuat ~8-9% agar mirip kondisi nyata.
+    """
+    Menghasilkan data SINTETIS dengan skema yang persis sama dengan Diabetes Prediction Dataset.
+    HANYA digunakan untuk uji alur cepat (smoke test / pipeline testing).
+    Prevalensi kasus positif dibuat ~8-9% agar menyerupai data riil.
     """
     rng = np.random.default_rng(seed)
     age = np.clip(rng.normal(42, 22, n), 0.08, 80).round(2)
@@ -90,6 +128,7 @@ def make_synthetic_diabetes(n: int = 20000, seed: int = 0) -> pd.DataFrame:
     )
     hyp = (rng.random(n) < 0.04 + 0.12 * (age > 50)).astype(int)
     heart = (rng.random(n) < 0.02 + 0.08 * (age > 60)).astype(int)
+    # Logit probabilitas diabetes berdasarkan korelasi klinis realistis
     z = (
         -7.6
         + 1.1 * (hba1c - 5.7)
@@ -117,15 +156,23 @@ def make_synthetic_diabetes(n: int = 20000, seed: int = 0) -> pd.DataFrame:
 
 
 def load_dataset(csv_path: str | None, seed: int = 0, n_synth: int = 20000):
-    """Kembalikan (X, y, data_source). csv_path=None -> sintetis."""
+    """
+    Memuat dataset dari file CSV riil atau membangkitkan data sintetis jika path bernilai None.
+    Mengembalikan tuple: (X, y, data_source)
+      - X: Matriks float32 (N, 15) hasil preprocessing
+      - y: Label target biner float32 (N,) (0: Tidak Diabetes, 1: Diabetes)
+      - data_source: String penanda ('real' atau 'synthetic')
+    """
     if csv_path is None:
         df = make_synthetic_diabetes(n_synth, seed)
         source = "synthetic"
     else:
         df = pd.read_csv(csv_path)
+        # Validasi kelengkapan seluruh kolom
         missing = [c for c in RAW_FEATURES + ["diabetes"] if c not in df.columns]
         if missing:
-            raise ValueError(f"Kolom tidak ditemukan di CSV: {missing}")
+            raise ValueError(f"Kolom wajib tidak ditemukan di CSV: {missing}")
+        # Hapus baris yang memiliki nilai kosong (missing values)
         df = df.dropna(subset=RAW_FEATURES + ["diabetes"]).reset_index(drop=True)
         source = "real"
     return preprocess(df), df["diabetes"].to_numpy(dtype=np.float32), source
@@ -133,6 +180,7 @@ def load_dataset(csv_path: str | None, seed: int = 0, n_synth: int = 20000):
 
 @dataclass
 class Splits:
+    """Struktur data penampung partisi Stratified Split (Train, Validation, Test)."""
     X_train: np.ndarray
     y_train: np.ndarray
     X_val: np.ndarray
@@ -142,8 +190,14 @@ class Splits:
 
 
 def stratified_split(X, y, seed=0, val_frac=0.15, test_frac=0.15) -> Splits:
+    """
+    Membagi dataset secara bertingkat (Stratified Split) agar proporsi penderita diabetes (8,5%)
+    tetap identik di data Latih (70%), data Validasi (15%), dan data Uji (15%).
+    """
     rng = np.random.default_rng(seed)
     idx_tr, idx_va, idx_te = [], [], []
+    
+    # Proses terpisah untuk kelas 0 (sehat) dan kelas 1 (diabetes)
     for cls in (0, 1):
         idx = np.where(y == cls)[0]
         rng.shuffle(idx)
@@ -152,13 +206,19 @@ def stratified_split(X, y, seed=0, val_frac=0.15, test_frac=0.15) -> Splits:
         idx_te.append(idx[:n_te])
         idx_va.append(idx[n_te : n_te + n_va])
         idx_tr.append(idx[n_te + n_va :])
+        
     tr, va, te = (np.concatenate(i) for i in (idx_tr, idx_va, idx_te))
+    # Acak kembali urutan indeks gabungan
     for a in (tr, va, te):
         rng.shuffle(a)
     return Splits(X[tr], y[tr], X[va], y[va], X[te], y[te])
 
 
 def partition_iid(n: int, k: int, seed: int = 0) -> list[np.ndarray]:
+    """
+    Membagi data latih ke sejumlah k klien virtual secara Independent and Identically Distributed (IID).
+    Jumlah data dan proporsi kelas antar-klien terdistribusi seragam dan seimbang.
+    """
     rng = np.random.default_rng(seed)
     idx = rng.permutation(n)
     return [a for a in np.array_split(idx, k)]
@@ -167,20 +227,28 @@ def partition_iid(n: int, k: int, seed: int = 0) -> list[np.ndarray]:
 def partition_dirichlet(
     y: np.ndarray, k: int, alpha: float, seed: int = 0, min_size: int = 20
 ) -> list[np.ndarray]:
-    """Non-IID label-skew: proporsi tiap kelas ke klien ~ Dirichlet(alpha).
-    alpha kecil -> makin heterogen. Diulang sampai tiap klien >= min_size."""
+    """
+    Membagi data latih ke sejumlah k klien virtual secara Non-IID (Label-Skew).
+    Proporsi kelas tiap klien ditentukan oleh distribusi Dirichlet berparameter alpha (alpha = 0.5):
+      - Semakin kecil nilai alpha, distribusi data antar klien semakin heterogen dan timpang.
+      - Menyimulasikan kondisi nyata smartphone di mana sebagian pengguna sehat dan sebagian memiliki riwayat klinis.
+    Memastikan setiap klien memiliki minimal min_size sampel (default: 20 data).
+    """
     rng = np.random.default_rng(seed)
-    for _ in range(200):
+    for _ in range(200):  # Ulangi pencarian partisi hingga memenuhi syarat min_size
         parts = [[] for _ in range(k)]
         for cls in np.unique(y):
             idx = np.where(y == cls)[0]
             rng.shuffle(idx)
+            # Bangkitkan proporsi pembagian kelas berdasarkan Dirichlet Distribution
             props = rng.dirichlet([alpha] * k)
             cuts = (np.cumsum(props) * len(idx)).astype(int)[:-1]
             for j, chunk in enumerate(np.split(idx, cuts)):
                 parts[j].extend(chunk.tolist())
+        # Cek apakah setiap klien memenuhi syarat jumlah data minimum
         if min(len(p) for p in parts) >= min_size:
             return [np.array(sorted(p)) for p in parts]
+            
     raise RuntimeError(
-        "Gagal membuat partisi Dirichlet dengan ukuran minimum; naikkan alpha/kurangi k."
+        "Gagal membuat partisi Dirichlet dengan ukuran minimum; naikkan nilai alpha atau kurangi jumlah klien k."
     )

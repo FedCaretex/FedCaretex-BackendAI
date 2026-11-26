@@ -57,6 +57,16 @@ def test_evm_reports_gas():
     L = EvmLedger()
     r = L.submit_model_update(1, C1, 1, H1)
     assert r.ok and r.gas and r.gas > 21000
+    assert r.tx_hash and r.tx_hash.startswith("0x")
+    info = L.chain_info()
+    assert info["contract_address"].startswith("0x")
+    assert info["gateway"] == L.gateway
+
+
+def test_evm_optimism_explorer_mapping():
+    assert EvmLedger.NETWORK_NAMES[10] == "optimism-mainnet"
+    assert EvmLedger.NETWORK_NAMES[11155420] == "optimism-sepolia"
+    assert "optimism" in EvmLedger.EXPLORER_URLS[11155420]
 
 
 def test_simulated_chain_detects_tampering():

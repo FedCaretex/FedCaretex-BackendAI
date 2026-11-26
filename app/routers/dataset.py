@@ -4,6 +4,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
+from app.config import load_settings
+
 router = APIRouter(prefix="/dataset", tags=["Dataset (For Demo/Simulation)"])
 
 DATASET_PATH = Path("data/diabetes_prediction_dataset.csv")
@@ -30,6 +32,8 @@ def get_random_patient():
     Mengambil 1 baris acak dari Kaggle dataset untuk mengisi UI Flutter.
     Dalam skenario dunia nyata, data ini diisi manual oleh pasien di HP.
     """
+    if load_settings().is_prod:
+        raise HTTPException(status_code=404, detail="Endpoint demo dinonaktifkan di APP_ENV=prod")
     data = load_dataset()
     if not data:
         raise HTTPException(status_code=404, detail="Dataset CSV tidak ditemukan di server.")

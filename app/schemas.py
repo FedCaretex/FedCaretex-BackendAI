@@ -100,6 +100,10 @@ class GlobalModelResponse(BaseModel):
     dp: DPInfo
     shap_baseline: List[float]
     data_source: str
+    risk_thresholds: Optional[dict] = Field(
+        default=None,
+        description="Batas kategori risiko (low/high) agar kategori di perangkat sama dengan server",
+    )
 
 
 class FlSubmitRequest(BaseModel):

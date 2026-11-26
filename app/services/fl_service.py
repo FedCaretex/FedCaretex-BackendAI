@@ -21,14 +21,15 @@ import binascii
 import hashlib
 import threading
 import time
-from dataclasses import asdict
 
 import numpy as np
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from app.config import Settings, load_settings
+from app.config import Settings, load_settings, validate_settings
 from flsys import data as D
 from flsys import dp as dpm
+from flsys import thresholds as thr
+from flsys.aggregation import aggregate_deltas, cap_examples
 from flsys import model as M
 from flsys.fedlearn import FLConfig, evaluate, run_federated
 from flsys.identity import verify_signature
@@ -47,7 +48,11 @@ class FLError(Exception):
 
 def make_ledger(s: Settings) -> Ledger:
     if s.ledger == "evm":
-        return EvmLedger(rpc_url=s.ledger_rpc_url)
+        return EvmLedger(
+            rpc_url=s.ledger_rpc_url,
+            contract_address=s.ledger_contract_address,
+            private_key=s.ledger_private_key,
+        )
     if s.ledger == "simulated":
         return SimulatedLedger()
     raise ValueError("LEDGER harus 'simulated' atau 'evm'")
@@ -60,6 +65,7 @@ def _metrics_brief(m: dict) -> dict:
 class FLCoordinator:
     def __init__(self, settings: Settings | None = None):
         self.s = settings or load_settings()
+        validate_settings(self.s)
         if self.s.algo not in ("fedavg", "fedprox"):
             raise ValueError("FL_ALGO harus 'fedavg' atau 'fedprox'")
         self.lock = threading.RLock()
@@ -74,7 +80,9 @@ class FLCoordinator:
         self.pending: dict[bytes, tuple[np.ndarray, int, str]] = {}
         self.history: list[dict] = []
         self.anomalies: list[dict] = []
+        self.thresholds: dict | None = None
         self._bootstrap()
+        self._recalibrate()
 
     # ------------------------------------------------------------------ setup
     def _bootstrap(self) -> None:
@@ -120,6 +128,47 @@ class FLCoordinator:
                 }
             )
         self.anomalies.extend({"source": "bootstrap-simulation", **a} for a in out["anomalies"])
+
+    # ------------------------------------------------------- ambang risiko
+    def _recalibrate(self) -> None:
+        """Hitung ulang batas kategori risiko di DATA VALIDASI untuk model global saat ini."""
+        if not self.s.calibrate_thresholds:
+            self.thresholds = None
+            return
+        p = M.predict_proba(self.w, self.splits.X_val)
+        try:
+            self.thresholds = thr.calibrate(p, self.splits.y_val, self.s.target_recall)
+        except ValueError:
+            self.thresholds = None
+
+    def risk_bands(self) -> tuple[float, float]:
+        if self.thresholds:
+            return float(self.thresholds["low"]), float(self.thresholds["high"])
+        return self.s.risk_low, self.s.risk_high
+
+    def risk_info(self) -> dict:
+        low, high = self.risk_bands()
+        return {
+            "source": "validation" if self.thresholds else "config",
+            "low": low,
+            "high": high,
+            "target_recall": self.s.target_recall if self.thresholds else None,
+            "rule": "Rendah: p < low; Sedang: low <= p < high; Tinggi: p >= high",
+        }
+
+    def thresholds_info(self) -> dict:
+        with self.lock:
+            out = dict(self.thresholds) if self.thresholds else {"source": "config"}
+            out.update(
+                {
+                    "low": self.risk_bands()[0],
+                    "high": self.risk_bands()[1],
+                    "model_version": self.round - 1,
+                    "note": "Ambang dihitung di data validasi server dan tidak berpindah "
+                    "antarpopulasi; kalibrasi ulang bila dipakai pada populasi lain.",
+                }
+            )
+            return out
 
     # ---------------------------------------------------------------- helpers
     @property
@@ -197,6 +246,7 @@ class FLCoordinator:
                 "dp": self.dp_info(),
                 "shap_baseline": self.baseline.astype(float).tolist(),
                 "data_source": self.data_source,
+                "risk_thresholds": self.risk_info(),
             }
 
     def submit_update(
@@ -253,11 +303,14 @@ class FLCoordinator:
 
             self.pending[cid] = (delta, int(num_examples), h)
             self.participation[cid] = self.participation.get(cid, 0) + 1
+            ledger_meta = {"kind": self.ledger.kind, "gas": res.gas, "latency_s": res.latency_s}
+            if res.tx_hash:
+                ledger_meta["tx_hash"] = res.tx_hash
             out = {
                 "accepted": True,
                 "round_id": round_id,
                 "hash": h,
-                "ledger": {"kind": self.ledger.kind, "gas": res.gas, "latency_s": res.latency_s},
+                "ledger": ledger_meta,
                 "pending_in_round": len(self.pending),
                 "min_clients": self.s.min_clients,
                 "aggregated": False,
@@ -269,14 +322,18 @@ class FLCoordinator:
             return out
 
     def aggregate(self) -> dict:
-        """FedAvg berbobot n_k atas delta yang lolos verifikasi (sama dengan flsys.fedlearn)."""
+        """Agregasi delta yang lolos verifikasi. Bawaan FedAvg berbobot n_k (sama dengan
+        flsys.fedlearn); AGGREGATOR=trimmed_mean|median memberi opsi robust, dan
+        MAX_EXAMPLES_PER_CLIENT membatasi bobot klaim num_examples."""
         with self.lock:
             if not self.pending:
                 raise FLError(409, "no_updates", "Belum ada update yang diterima di ronde ini")
             r = self.round
-            tot = float(sum(n for _, n, _ in self.pending.values()))
-            agg = sum(d * (n / tot) for d, n, _ in self.pending.values())
+            deltas = [d for d, _, _ in self.pending.values()]
+            weights = cap_examples([n for _, n, _ in self.pending.values()], self.s.max_examples)
+            agg = aggregate_deltas(deltas, weights, self.s.aggregator, self.s.agg_trim_ratio)
             self.w = (self.w + agg).astype(np.float32)
+            self._recalibrate()
             gres = self.ledger.submit_global_model(r, r, self.global_hash)
             sp = self.splits
             v, t = evaluate(self.w, sp.X_val, sp.y_val), evaluate(self.w, sp.X_test, sp.y_test)
@@ -291,6 +348,7 @@ class FLCoordinator:
                 "test_f1": t["f1"],
                 "global_hash": self.global_hash,
                 "ledger_ok": gres.ok,
+                "aggregator": self.s.aggregator,
             }
             self.history.append(rec)
             self.pending.clear()
@@ -332,6 +390,8 @@ class FLCoordinator:
             if isinstance(self.ledger, SimulatedLedger):
                 out["chain_valid"] = self.ledger.chain_is_valid()
                 out["chain_length"] = len(self.ledger.chain)
+            elif isinstance(self.ledger, EvmLedger):
+                out["chain_info"] = self.ledger.chain_info()
             return out
 
     def verify(self, round_id: int, hash_hex: str, client_id_hex: str | None) -> bool:
@@ -344,7 +404,7 @@ class FLCoordinator:
 
     def status(self) -> dict:
         with self.lock:
-            return {
+            out = {
                 "round_id": self.round,
                 "model_version": self.round - 1,
                 "global_hash": self.global_hash,
@@ -357,8 +417,13 @@ class FLCoordinator:
                 "dp": self.dp_info(),
                 "last_round": self.history[-1] if self.history else None,
                 "anomalies": len(self.anomalies),
-                "config": asdict(self.s),
+                "aggregator": self.s.aggregator,
+                "risk_thresholds": self.risk_info(),
+                "config": self.s.public(),
             }
+            if isinstance(self.ledger, EvmLedger):
+                out["chain_info"] = self.ledger.chain_info()
+            return out
 
 
 _coord: FLCoordinator | None = None
