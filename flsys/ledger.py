@@ -89,6 +89,49 @@ class SimulatedLedger(Ledger):
         self._order: dict[int, list[bytes]] = {}
         self._globals: dict[int, dict] = {}
         self.chain: list[dict] = []
+        self.paused: bool = False
+        self.revoked_clients: set[bytes] = set()
+
+    def pause(self) -> LedgerResult:
+        self.paused = True
+        return LedgerResult(True)
+
+    def unpause(self) -> LedgerResult:
+        self.paused = False
+        return LedgerResult(True)
+
+    def revoke_client(self, client_id: bytes) -> LedgerResult:
+        self.revoked_clients.add(client_id)
+        return LedgerResult(True)
+
+    def verify_chain(self) -> bool:
+        return self.chain_is_valid()
+
+    def submit_round_batch(
+        self,
+        round_id: int,
+        model_version: int,
+        updates_root_hex: str,
+        global_hash_hex: str,
+        client_count: int,
+    ) -> LedgerResult:
+        t0 = time.perf_counter()
+        if self.paused:
+            return LedgerResult(False, 0, None, "ContractPaused")
+        if set(updates_root_hex) == {"0"} or set(global_hash_hex) == {"0"}:
+            return LedgerResult(False, 0, None, "ZeroHash")
+        if round_id in self._globals:
+            return LedgerResult(False, 0, None, "AlreadyRecorded")
+        rec = {
+            "hash": global_hash_hex,
+            "updates_root": updates_root_hex,
+            "client_count": client_count,
+            "model_version": model_version,
+            "timestamp": int(time.time()),
+        }
+        self._globals[round_id] = rec
+        self._append({"type": "batch", "round": round_id, **rec})
+        return LedgerResult(True, time.perf_counter() - t0)
 
     def _append(self, payload: dict):
         """Menambahkan blok baru ke rantai dengan mengikat hash blok sebelumnya."""
@@ -117,6 +160,10 @@ class SimulatedLedger(Ledger):
 
     def submit_model_update(self, round_id, client_id, model_version, hash_hex):
         t0 = time.perf_counter()
+        if self.paused:
+            return LedgerResult(False, 0, None, "ContractPaused")
+        if client_id in self.revoked_clients:
+            return LedgerResult(False, 0, None, "ClientIsRevoked")
         if set(hash_hex) == {"0"}:
             return LedgerResult(False, 0, None, "ZeroHash")
         if (round_id, client_id) in self._updates:
@@ -130,6 +177,8 @@ class SimulatedLedger(Ledger):
 
     def submit_global_model(self, round_id, model_version, hash_hex):
         t0 = time.perf_counter()
+        if self.paused:
+            return LedgerResult(False, 0, None, "ContractPaused")
         if set(hash_hex) == {"0"}:
             return LedgerResult(False, 0, None, "ZeroHash")
         if round_id in self._globals:
@@ -185,9 +234,12 @@ class EvmLedger(Ledger):
         / "AuditTrail.json",
         contract_address: str | None = None,
         private_key: str | None = None,
+        optimized: bool = False,
     ):
         from web3 import Web3
 
+        self.optimized = optimized
+        self._gas_cache: dict[str, int] = {}
         self._private_key = private_key.strip() if private_key and private_key.strip() else None
         if rpc_url is None:
             # Gunakan EthereumTesterProvider in-process (py-evm) jika RPC URL tidak diberikan
@@ -230,7 +282,7 @@ class EvmLedger(Ledger):
             self.contract_address = rc.contractAddress
             self.c = self.w3.eth.contract(address=rc.contractAddress, abi=art["abi"])
 
-    def _transact_or_sign(self, fn):
+    def _transact_or_sign(self, fn, fn_key: str | None = None):
         """Membangun, menandatangani secara lokal, dan mengirimkan transaksi Ethereum ke blockchain."""
         if self._private_key:
             nonce = self.w3.eth.get_transaction_count(self.gateway, "pending")
@@ -242,11 +294,16 @@ class EvmLedger(Ledger):
             balance = self.w3.eth.get_balance(self.gateway)
             gas_price = self.w3.eth.gas_price
 
-            try:
-                gas_est = self.w3.eth.estimate_gas({**tx_params, **fn._encode_transaction_data()})
-                gas_limit = int(gas_est * 1.2)
-            except Exception:
-                gas_limit = 1_500_000
+            if self.optimized and fn_key and fn_key in self._gas_cache:
+                gas_limit = self._gas_cache[fn_key]
+            else:
+                try:
+                    gas_est = self.w3.eth.estimate_gas({**tx_params, **fn._encode_transaction_data()})
+                    gas_limit = int(gas_est * 1.25)
+                    if self.optimized and fn_key:
+                        self._gas_cache[fn_key] = gas_limit
+                except Exception:
+                    gas_limit = 1_500_000
 
             if balance > 0 and gas_limit * gas_price > balance:
                 gas_price = max(1, balance // gas_limit)
@@ -259,7 +316,13 @@ class EvmLedger(Ledger):
             raw_tx = getattr(signed, "raw_transaction", None) or getattr(signed, "rawTransaction")
             tx_hash = self.w3.eth.send_raw_transaction(raw_tx)
         else:
-            tx_hash = fn.transact({"from": self.gateway})
+            tx_params = {"from": self.gateway}
+            if self.optimized and fn_key:
+                if fn_key not in self._gas_cache:
+                    est = fn.estimate_gas({"from": self.gateway})
+                    self._gas_cache[fn_key] = int(est * 1.25)
+                tx_params["gas"] = self._gas_cache[fn_key]
+            tx_hash = fn.transact(tx_params)
             
         return self.w3.eth.wait_for_transaction_receipt(tx_hash)
 
@@ -280,11 +343,11 @@ class EvmLedger(Ledger):
     def _b32(hex_str: str) -> bytes:
         return bytes.fromhex(hex_str)
 
-    def _send(self, fn) -> LedgerResult:
+    def _send(self, fn, fn_key: str | None = None) -> LedgerResult:
         """Helper untuk mengeksekusi method kontrak dan mencatat waktu latensi serta gas yang dipakai."""
         t0 = time.perf_counter()
         try:
-            rc = self._transact_or_sign(fn)
+            rc = self._transact_or_sign(fn, fn_key=fn_key)
             tx_hex = rc.transactionHash.hex() if hasattr(rc, "transactionHash") else None
             if tx_hex and not tx_hex.startswith("0x"):
                 tx_hex = "0x" + tx_hex
@@ -302,13 +365,49 @@ class EvmLedger(Ledger):
         return self._send(
             self.c.functions.submitModelUpdate(
                 round_id, client_id, model_version, self._b32(hash_hex)
-            )
+            ),
+            fn_key="submitModelUpdate",
         )
 
     def submit_global_model(self, round_id, model_version, hash_hex):
         return self._send(
-            self.c.functions.submitGlobalModel(round_id, model_version, self._b32(hash_hex))
+            self.c.functions.submitGlobalModel(round_id, model_version, self._b32(hash_hex)),
+            fn_key="submitGlobalModel",
         )
+
+    def pause(self) -> LedgerResult:
+        return self._send(self.c.functions.pause(), fn_key="pause")
+
+    def unpause(self) -> LedgerResult:
+        return self._send(self.c.functions.unpause(), fn_key="unpause")
+
+    def revoke_client(self, client_id: bytes) -> LedgerResult:
+        return self._send(self.c.functions.revokeClient(client_id), fn_key="revokeClient")
+
+    def submit_round_batch(
+        self,
+        round_id: int,
+        model_version: int,
+        updates_root_hex: str,
+        global_hash_hex: str,
+        client_count: int,
+    ) -> LedgerResult:
+        return self._send(
+            self.c.functions.submitRoundBatch(
+                round_id,
+                model_version,
+                self._b32(updates_root_hex),
+                self._b32(global_hash_hex),
+                client_count,
+            ),
+            fn_key="submitRoundBatch",
+        )
+
+    def verify_chain(self) -> bool:
+        return bool(self.c.functions.verifyChain().call())
+
+    def get_chain_length(self) -> int:
+        return int(self.c.functions.getChainLength().call())
 
     def verify_integrity(self, round_id, client_id, hash_hex):
         return bool(

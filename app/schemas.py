@@ -15,12 +15,21 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class OAuthLoginRequest(BaseModel):
+    provider: Literal["google", "apple"]
+    email: str = Field(min_length=5)
+    name: str = Field(default="Pengguna", max_length=80)
+    id_token: Optional[str] = None
+    photo_url: Optional[str] = None
+
+
 class AuthResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user_id: str
     name: str
     email: str
+    photo_url: Optional[str] = None
 
 
 # ---------------------------------------------------------------- predict
@@ -127,6 +136,23 @@ class FlSubmitResponse(BaseModel):
     aggregated: bool
     client_epsilon: Optional[float]
     aggregation: Optional[dict] = None
+
+
+class WhatIfRequest(BaseModel):
+    baseline: ClinicalFeatures
+    changes: Dict[str, float | int | str] = Field(
+        description="Fitur yang ingin disimulasikan, min. {'bmi': 24.5, 'blood_glucose_level': 110}"
+    )
+    
+class WhatIfResponse(BaseModel):
+    baseline_probability: float
+    scenario_probability: float
+    delta_probability: float
+    baseline_category: str
+    scenario_category: str
+    changed_features: Dict[str, Dict[str, float | int | str]]
+    shap_deltas: Dict[str, float]
+    scenario: PredictResponse
 
 
 # ---------------------------------------------------------------- history

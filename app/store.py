@@ -48,10 +48,28 @@ class HistoryModel(Base):
     model_version = Column(Integer, nullable=False)
 
 
+class WearableSummaryModel(Base):
+    __tablename__ = "wearable_summaries"
+    user_id = Column(String, primary_key=True)
+    blood_glucose_mg_dl = Column(Float, nullable=False, default=0.0)
+    heart_rate_bpm = Column(Integer, nullable=False, default=0)
+    sleep_hours = Column(Float, nullable=False, default=0.0)
+    bmi = Column(Float, nullable=False, default=0.0)
+    steps = Column(Integer, nullable=False, default=0)
+    spo2_pct = Column(Integer, nullable=False, default=0)
+    hypertension_hint = Column(Integer, nullable=False, default=0)
+    source_name = Column(String, nullable=False, default="Open Wearables")
+    updated_at = Column(Float, nullable=False, default=time.time)
+
+
 class SqliteStore:
     def __init__(self, db_url: Optional[str] = None, seed_demo: Optional[bool] = None):
         s = load_settings()
-        db_url = db_url or s.database_url
+        db_url = (db_url or s.database_url).strip()
+        if db_url.startswith("postgres://"):
+            db_url = "postgresql+psycopg://" + db_url.removeprefix("postgres://")
+        elif db_url.startswith("postgresql://"):
+            db_url = "postgresql+psycopg://" + db_url.removeprefix("postgresql://")
         if db_url.startswith("sqlite:///") and ":memory:" not in db_url:
             Path(db_url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
         if db_url.startswith("sqlite"):
@@ -124,6 +142,33 @@ class SqliteStore:
                 "name": user.name,
                 "email": user.email,
                 "access_token": token,
+            }
+
+    def oauth_login(self, email: str, name: str, photo_url: Optional[str] = None) -> dict:
+        """Masuk atau buat akun otomatis melalui Google / Apple OAuth."""
+        key = email.lower().strip()
+        clean_name = name.strip() or key.split("@")[0]
+        with self.SessionLocal() as db:
+            user = db.query(UserModel).filter(UserModel.email == key).first()
+            if not user:
+                user_id = str(uuid.uuid4())
+                user = UserModel(
+                    user_id=user_id,
+                    name=clean_name,
+                    email=key,
+                    password=hash_password(secrets.token_urlsafe(24)),
+                )
+                db.add(user)
+                db.flush()
+            token = secrets.token_hex(24)
+            db.add(TokenModel(token=token, user_id=user.user_id, created_at=time.time()))
+            db.commit()
+            return {
+                "user_id": user.user_id,
+                "name": user.name,
+                "email": user.email,
+                "access_token": token,
+                "photo_url": photo_url,
             }
 
     def user_for_token(self, token: str, ttl_hours: float) -> Optional[dict]:

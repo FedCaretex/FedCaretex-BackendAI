@@ -130,3 +130,31 @@ def predict(features: dict) -> dict:
         "model_hash": h,
         "data_source": coord.data_source,
     }
+
+def predict_what_if(baseline_features: dict, changes: dict) -> dict:
+    """Simulasi perubahan faktor gaya hidup/klinis tanpa menyimpan ke history."""
+    base_out = predict(baseline_features)
+    
+    scenario_features = dict(baseline_features)
+    changed_summary = {}
+    for k, v in changes.items():
+        if k in D.RAW_FEATURES and v != baseline_features.get(k):
+            changed_summary[k] = {"before": baseline_features[k], "after": v}
+            scenario_features[k] = v
+    
+    scen_out = predict(scenario_features)
+    shap_deltas = {
+        f: round(scen_out["shap_values"][f] - base_out["shap_values"][f], 6)
+        for f in D.RAW_FEATURES
+    }
+    
+    return {
+        "baseline_probability": base_out["probability"],
+        "scenario_probability": scen_out["probability"],
+        "delta_probability": round(scen_out["probability"] - base_out["probability"], 6),
+        "baseline_category": base_out["category"],
+        "scenario_category": scen_out["category"],
+        "changed_features": changed_summary,
+        "shap_deltas": shap_deltas,
+        "scenario": scen_out,
+    }

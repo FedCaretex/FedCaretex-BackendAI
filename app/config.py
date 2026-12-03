@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 try:
     from dotenv import load_dotenv
     load_dotenv()
+    load_dotenv(".env.local", override=True)
 except ImportError:
     pass
 
@@ -66,6 +67,7 @@ class Settings:
     # Optimism L2 / Public EVM (opsional; kosong = auto-deploy / local unlocked account)
     ledger_contract_address: str | None = None
     ledger_private_key: str | None = None
+    ledger_optimized: bool = False
 
     @property
     def is_prod(self) -> bool:
@@ -119,6 +121,7 @@ def load_settings() -> Settings:
         rate_limit_per_min=int(_env("RATE_LIMIT_PER_MIN", "30")),
         ledger_contract_address=_env("LEDGER_CONTRACT_ADDRESS", "").strip() or None,
         ledger_private_key=_env("LEDGER_PRIVATE_KEY", "").strip() or None,
+        ledger_optimized=_bool("LEDGER_OPTIMIZED", False),
     )
 
 
@@ -130,8 +133,8 @@ def validate_settings(s: Settings) -> None:
         raise ValueError("APP_ENV=prod mewajibkan ADMIN_TOKEN")
     if s.is_prod and s.admin_token and len(s.admin_token) < 16:
         raise ValueError("ADMIN_TOKEN minimal 16 karakter")
-    if s.aggregator not in ("fedavg", "trimmed_mean", "median"):
-        raise ValueError("AGGREGATOR harus fedavg | trimmed_mean | median")
+    if s.aggregator not in ("fedavg", "trimmed_mean", "median", "flame"):
+        raise ValueError("AGGREGATOR harus fedavg | trimmed_mean | median | flame")
     if not 0.0 <= s.agg_trim_ratio < 0.5:
         raise ValueError("AGG_TRIM_RATIO harus di [0, 0.5)")
     if not 0.0 < s.target_recall <= 1.0:

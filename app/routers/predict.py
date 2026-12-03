@@ -22,9 +22,10 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import load_settings
-from app.schemas import PredictRequest, PredictResponse
+from app.schemas import PredictRequest, PredictResponse, WhatIfRequest, WhatIfResponse
 from app.security import current_user
 from app.services.predict_service import predict as run_predict
+from app.services.predict_service import predict_what_if as run_predict_what_if
 from app.store import store
 
 # Inisialisasi router dengan tag 'predict' untuk dokumentasi OpenAPI / Swagger UI
@@ -80,3 +81,12 @@ def predict(body: PredictRequest, user: dict | None = Depends(current_user)):
     
     # 5. Kembalikan respons terstruktur lengkap dengan pesan empati
     return PredictResponse(message=TONE[out["category"]], **out)
+
+@router.post("/predict/what-if", response_model=WhatIfResponse)
+def predict_what_if_endpoint(body: WhatIfRequest):
+    out = run_predict_what_if(body.baseline.model_dump(), body.changes)
+    scen = out.pop("scenario")
+    return WhatIfResponse(
+        scenario=PredictResponse(message=TONE[scen["category"]], **scen),
+        **out,
+    )

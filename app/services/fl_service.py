@@ -52,6 +52,7 @@ def make_ledger(s: Settings) -> Ledger:
             rpc_url=s.ledger_rpc_url,
             contract_address=s.ledger_contract_address,
             private_key=s.ledger_private_key,
+            optimized=s.ledger_optimized,
         )
     if s.ledger == "simulated":
         return SimulatedLedger()

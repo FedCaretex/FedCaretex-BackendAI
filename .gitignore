@@ -10,6 +10,10 @@ venv/
 .env
 .env.*
 !.env.example
+.neon
+neon.ts
+package.json
+package-lock.json
 *.pem
 *.key
 *.p12
@@ -35,3 +39,4 @@ node_modules/
 # Hasil uji asap
 results_quick/
 data/pima-indians-diabetes.data.csv
+.neon

@@ -40,6 +40,8 @@ def clip_update(delta: np.ndarray, clip_norm: float) -> tuple[np.ndarray, float]
       - delta_clipped: Vektor pembaruan yang normanya terjamin <= clip_norm
       - norm: Panjang norma L2 asli sebelum dipotong (berguna untuk diagnostik clipping)
     """
+    
+    # Pembatasan pengaruh (Sensitivitas C)
     norm = float(np.linalg.norm(delta))
     # Skala pemotong (ditambahkan 1e-12 untuk menghindari pembagian dengan nol)
     scale = min(1.0, clip_norm / (norm + 1e-12))

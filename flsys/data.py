@@ -111,6 +111,7 @@ def preprocess(df: pd.DataFrame) -> np.ndarray:
     return X
 
 
+# Pembuatan data tiruan (Untuk tes & demo)
 def make_synthetic_diabetes(n: int = 20000, seed: int = 0) -> pd.DataFrame:
     """
     Menghasilkan data SINTETIS dengan skema yang persis sama dengan Diabetes Prediction Dataset.
@@ -128,7 +129,9 @@ def make_synthetic_diabetes(n: int = 20000, seed: int = 0) -> pd.DataFrame:
     )
     hyp = (rng.random(n) < 0.04 + 0.12 * (age > 50)).astype(int)
     heart = (rng.random(n) < 0.02 + 0.08 * (age > 60)).astype(int)
+    
     # Logit probabilitas diabetes berdasarkan korelasi klinis realistis
+    # Makin tinggi hba1c, glucose, bmi, age makin besar nilai z
     z = (
         -7.6
         + 1.1 * (hba1c - 5.7)
@@ -138,7 +141,11 @@ def make_synthetic_diabetes(n: int = 20000, seed: int = 0) -> pd.DataFrame:
         + 0.5 * hyp
         + 0.6 * heart
     )
+    
+    # Mengubah skor z menjadi probabilitas antara 0 sampai 1 (fungsi Sigmoid)
     p = 1 / (1 + np.exp(-(z + 4.0)))
+    
+    # Melempar angka acak [0, 1): jika lebih kecil dari p, pasien diberi label 1 (diabetes), selain itu 0 (sehat)
     y = (rng.random(n) < p).astype(int)
     return pd.DataFrame(
         {
@@ -155,6 +162,7 @@ def make_synthetic_diabetes(n: int = 20000, seed: int = 0) -> pd.DataFrame:
     )
 
 
+# Pintu utama pemuatan data
 def load_dataset(csv_path: str | None, seed: int = 0, n_synth: int = 20000):
     """
     Memuat dataset dari file CSV riil atau membangkitkan data sintetis jika path bernilai None.
@@ -181,14 +189,15 @@ def load_dataset(csv_path: str | None, seed: int = 0, n_synth: int = 20000):
 @dataclass
 class Splits:
     """Struktur data penampung partisi Stratified Split (Train, Validation, Test)."""
-    X_train: np.ndarray
-    y_train: np.ndarray
-    X_val: np.ndarray
-    y_val: np.ndarray
-    X_test: np.ndarray
-    y_test: np.ndarray
+    X_train: np.ndarray # Dibagi ke klien FL untuk melatih bobot model
+    y_train: np.ndarray # Dibagi ke klien FL untuk melatih bobot model
+    X_val: np.ndarray # Dipakai untuk mengkalibrasi ambang kategori risiko (Rendah/Sedang/Tinggi)
+    y_val: np.ndarray # Dipakai untuk mengkalibrasi ambang kategori risiko (Rendah/Sedang/Tinggi)
+    X_test: np.ndarray # Dikunci rapat sampai akhir untuk mengatur akurasi/AUC/F1 tanpa data leakage
+    y_test: np.ndarray # Dikunci rapat sampai akhir untuk mengatur akurasi/AUC/F1 tanpa data leakage
 
 
+# Pembagian data bertingkat
 def stratified_split(X, y, seed=0, val_frac=0.15, test_frac=0.15) -> Splits:
     """
     Membagi dataset secara bertingkat (Stratified Split) agar proporsi penderita diabetes (8,5%)
@@ -214,16 +223,18 @@ def stratified_split(X, y, seed=0, val_frac=0.15, test_frac=0.15) -> Splits:
     return Splits(X[tr], y[tr], X[va], y[va], X[te], y[te])
 
 
+# Bagi data ke klien secara merata (kondisi ideal)
 def partition_iid(n: int, k: int, seed: int = 0) -> list[np.ndarray]:
     """
     Membagi data latih ke sejumlah k klien virtual secara Independent and Identically Distributed (IID).
     Jumlah data dan proporsi kelas antar-klien terdistribusi seragam dan seimbang.
     """
     rng = np.random.default_rng(seed)
-    idx = rng.permutation(n)
-    return [a for a in np.array_split(idx, k)]
+    idx = rng.permutation(n) # Mengacak seluruh indeks data latih (0 sampai n-1)
+    return [a for a in np.array_split(idx, k)] 
 
 
+# Bagi data secara timpang/Non-IID (kondisi dunia nyata)
 def partition_dirichlet(
     y: np.ndarray, k: int, alpha: float, seed: int = 0, min_size: int = 20
 ) -> list[np.ndarray]:
@@ -237,7 +248,7 @@ def partition_dirichlet(
     rng = np.random.default_rng(seed)
     for _ in range(200):  # Ulangi pencarian partisi hingga memenuhi syarat min_size
         parts = [[] for _ in range(k)]
-        for cls in np.unique(y):
+        for cls in np.unique(y): # Proses kelas 0 dan kelas 1 secara terpisah
             idx = np.where(y == cls)[0]
             rng.shuffle(idx)
             # Bangkitkan proporsi pembagian kelas berdasarkan Dirichlet Distribution

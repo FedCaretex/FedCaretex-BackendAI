@@ -101,8 +101,10 @@ def predict_proba(flat: np.ndarray, X: np.ndarray, layers=LAYERS) -> np.ndarray:
     # Feedforward melalui hidden layer 1 dan hidden layer 2 dengan aktivasi ReLU
     for W, b in ps[:-1]:
         h = np.maximum(h @ W + b, 0.0)
-    # Layer output terakhir dengan aktivasi Sigmoid
+    # Layer output terakhir dengan aktivasi Sigmoid 
     W, b = ps[-1]
+    
+    # Menghasilkan probabilitas diabetes di rentang [0,1]
     return _sigmoid(h @ W + b).ravel()
 
 

@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import load_settings, validate_settings
-from app.routers import audit, auth, dataset, fl, history, predict
+from app.routers import audit, auth, dataset, fl, history, predict, wearables
 from app.services.fl_service import get_coordinator
 
 
@@ -67,9 +67,11 @@ app.include_router(fl.router)         # Endpoint protokol Federated Learning & d
 app.include_router(audit.router)      # Endpoint verifikasi integritas audit trail blockchain
 app.include_router(history.router)    # Endpoint pengelolaan riwayat hasil skrining pasien
 app.include_router(dataset.router)    # Endpoint informasi statistik deskriptif dataset
+app.include_router(wearables.router)  # Endpoint Open Wearables Unified API terpadu
 
 
 @app.get("/")
+@app.get("/health")
 def health():
     """
     Endpoint health check untuk memverifikasi kesiapan server backend.

@@ -88,7 +88,8 @@ contract AuditTrail {
         bytes32 clientId,
         uint32 modelVersion,
         bytes32 hash
-    ) external onlyGateway {
+    ) external onlyGateway whenNotPaused {
+        if (revokedClients[clientId]) revert ClientIsRevoked();
         if (hash == bytes32(0)) revert ZeroHash();
         if (updates[roundId][clientId].exists) revert AlreadyRecorded();
         
@@ -107,7 +108,7 @@ contract AuditTrail {
         uint256 roundId,
         uint32 modelVersion,
         bytes32 hash
-    ) external onlyGateway {
+    ) external onlyGateway whenNotPaused {
         if (hash == bytes32(0)) revert ZeroHash();
         if (globals[roundId].exists) revert AlreadyRecorded();
         
@@ -170,5 +171,79 @@ contract AuditTrail {
     {
         GlobalRecord storage g = globals[roundId];
         return (g.hash, g.modelVersion, g.timestamp, g.exists);
+    }
+
+    bool public paused;
+    mapping(bytes32 => bool) public revokedClients;
+
+    struct ChainBlock {
+        uint256 roundId;
+        bytes32 contentHash;
+        bytes32 previousHash;
+        uint64 timestamp;
+    }
+    ChainBlock[] public auditChain;
+
+    event Paused(uint64 timestamp);
+    event Unpaused(uint64 timestamp);
+    event ClientRevoked(bytes32 indexed clientId, uint64 timestamp);
+    event RoundBatchCommitted(
+        uint256 indexed roundId,
+        uint32 modelVersion,
+        bytes32 updatesRoot,
+        bytes32 globalHash,
+        uint16 clientCount,
+        uint64 timestamp
+    );
+    error ContractPaused();
+    error ClientIsRevoked();
+    modifier whenNotPaused() {
+        if (paused) revert ContractPaused();
+        _;
+    }
+    function pause() external onlyGateway {
+        paused = true;
+        emit Paused(uint64(block.timestamp));
+    }
+    function unpause() external onlyGateway {
+        paused = false;
+        emit Unpaused(uint64(block.timestamp));
+    }
+    function revokeClient(bytes32 clientId) external onlyGateway {
+        revokedClients[clientId] = true;
+        emit ClientRevoked(clientId, uint64(block.timestamp));
+    }
+    /// @notice Mode O(1) per ronde (adaptasi FLBL2): 1 transaksi merangkum seluruh klien + model global
+    function submitRoundBatch(
+        uint256 roundId,
+        uint32 modelVersion,
+        bytes32 updatesRoot,   // SHA-256 gabungan hash seluruh update klien pada ronde ini
+        bytes32 globalHash,
+        uint16 clientCount
+    ) external onlyGateway whenNotPaused {
+        if (updatesRoot == bytes32(0) || globalHash == bytes32(0)) revert ZeroHash();
+        if (globals[roundId].exists) revert AlreadyRecorded();
+        uint64 ts = uint64(block.timestamp);
+        globals[roundId] = GlobalRecord(globalHash, modelVersion, ts, true);
+        bytes32 prev = auditChain.length == 0
+            ? bytes32(0)
+            : auditChain[auditChain.length - 1].contentHash;
+        bytes32 content = keccak256(abi.encodePacked(roundId, updatesRoot, globalHash, prev));
+        auditChain.push(ChainBlock(roundId, content, prev, ts));
+        emit RoundBatchCommitted(roundId, modelVersion, updatesRoot, globalHash, clientCount, ts);
+    }
+    /// @notice Jumlah blok pada rantai audit batch.
+    function getChainLength() external view returns (uint256) {
+        return auditChain.length;
+    }
+
+    /// @notice Verifikasi keutuhan rantai hash langsung on-chain (seperti FLBL2.verifyChain)
+    function verifyChain() external view returns (bool) {
+        for (uint256 i = 1; i < auditChain.length; i++) {
+            if (auditChain[i].previousHash != auditChain[i - 1].contentHash) {
+                return false;
+            }
+        }
+        return true;
     }
 }

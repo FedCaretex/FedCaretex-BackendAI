@@ -218,6 +218,7 @@ def test_median_aggregator_blocks_poisoned_update(monkeypatch):
 
 
 def test_max_examples_cap_limits_inflated_weight(monkeypatch):
+    monkeypatch.setenv("AGGREGATOR", "fedavg")
     P = 1057
     d = [np.full(P, 1.0), np.full(P, -1.0)]
     reset_coordinator()
